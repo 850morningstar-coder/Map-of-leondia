@@ -1,0 +1,142 @@
+name: Build Leonida Map APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run JVM & Robolectric unit tests before assembling APK"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Test & Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore debug signing keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Restored debug.keystore from debug.keystore.base64"
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore"
+          fi
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Run JVM & Robolectric unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Assemble Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Prepare APK artifact & build summary
+        run: |
+          mkdir -p dist
+          APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          APK_DST="dist/LeonidaMap-debug.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Expected APK not found at $APK_SRC" >&2
+            exit 1
+          fi
+          cp "$APK_SRC" "$APK_DST"
+          SIZE=$(du -h "$APK_DST" | cut -f1)
+          SHA=$(sha256sum "$APK_DST" | awk '{print $1}')
+          {
+            echo "## Leonida Map APK Build Summary"
+            echo ""
+            echo "| Property | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Artifact** | \`LeonidaMap-debug.apk\` |"
+            echo "| **Size** | \`$SIZE\` |"
+            echo "| **SHA-256** | \`$SHA\` |"
+            echo "| **Commit** | \`${GITHUB_SHA::7}\` |"
+            echo ""
+            echo "Download **LeonidaMap-debug-apk** from the **Artifacts** section below to install on Android."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeonidaMap-debug-apk
+          path: dist/LeonidaMap-debug.apk
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    name: Publish Direct APK Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: LeonidaMap-debug-apk
+          path: dist
+
+      - name: Create or update GitHub Release with direct APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/LeonidaMap-debug.apk --clobber
+          else
+            gh release create "$TAG_NAME" dist/LeonidaMap-debug.apk \
+              --title "Leonida Map $TAG_NAME" \
+              --notes "Automated debug APK build for Leonida Map ($TAG_NAME). Download \`LeonidaMap-debug.apk\` directly on your Android device to install."
+          fi
