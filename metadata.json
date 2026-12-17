@@ -1,0 +1,6 @@
+{
+  "name": "Leonida Map",
+  "description": "Interactive GTA 6 Leonida companion map inspired by GTABase, featuring zoomable satellite and tactical map layers, confirmed regions and locations, GPS route planner, custom pins, and discovery checklist.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
